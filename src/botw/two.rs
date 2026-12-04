@@ -1,15 +1,13 @@
 use crate::{
-    botw::{Control, MainControl, RawControl},
     Result,
+    botw::{Control, MainControl, RawControl},
 };
-
-use byteordered::Endian;
 
 use anyhow::Context;
 
 use msbt::Header;
 
-use serde_derive::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use std::io::{Cursor, Write};
 
@@ -98,7 +96,6 @@ impl MainControl for Control2 {
                 control
                     .write(header, &mut writer)
                     .with_context(|| format!("could not write subtype {}", marker))
-                    .map_err(Into::into)
             }
             Control2::Variable(marker, ref control) => {
                 header
@@ -108,7 +105,6 @@ impl MainControl for Control2 {
                 control
                     .write(header, &mut writer)
                     .with_context(|| format!("could not write subtype {}", marker))
-                    .map_err(Into::into)
             }
         }
     }

@@ -1,15 +1,13 @@
 use crate::{
-    botw::{Control, MainControl, SubControl},
     Result,
+    botw::{Control, MainControl, SubControl},
 };
-
-use byteordered::Endian;
 
 use anyhow::Context;
 
 use msbt::Header;
 
-use serde_derive::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use std::io::{Cursor, Write};
 
@@ -69,6 +67,5 @@ impl MainControl for Control4 {
             .with_context(|| format!("could not write control subtype marker {}", sub.marker()))?;
         sub.write(header, &mut writer)
             .with_context(|| format!("could not write control subtype {}", sub.marker()))
-            .map_err(Into::into)
     }
 }

@@ -1,11 +1,5 @@
 #![warn(bare_trait_objects)]
 
-mod botw;
-mod cli;
-mod model;
-mod subcommand;
-mod util;
-
 pub type Result<T> = std::result::Result<T, anyhow::Error>;
 
 fn main() {
@@ -25,12 +19,12 @@ fn main() {
 }
 
 fn inner() -> Result<()> {
-    let matches = self::cli::app().get_matches();
+    let matches = msyt::cli::app().get_matches();
 
     match matches.subcommand() {
-        Some(("export", sub_matches)) => self::subcommand::export(sub_matches),
-        Some(("import", sub_matches)) => self::subcommand::import(sub_matches),
-        Some(("create", sub_matches)) => self::subcommand::create(sub_matches),
+        Some(("export", sub_matches)) => msyt::subcommand::export(sub_matches),
+        Some(("import", sub_matches)) => msyt::subcommand::import(sub_matches),
+        Some(("create", sub_matches)) => msyt::subcommand::create(sub_matches),
         _ => unreachable!("clap allowed an unspecified subcommand"),
     }
 }

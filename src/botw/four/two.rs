@@ -1,15 +1,13 @@
 use crate::{
-    botw::{Control, SubControl},
     Result,
+    botw::{Control, SubControl},
 };
-
-use byteordered::Endian;
 
 use anyhow::Context;
 
 use msbt::{Encoding, Header};
 
-use serde_derive::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use std::io::{Cursor, Read, Write};
 
@@ -54,6 +52,7 @@ impl SubControl for Control4_2 {
                 str_bytes
             })
             .with_context(|| "could not parse utf-8 string")?,
+            Encoding::Utf32 => anyhow::bail!("UTF-32 is not supported by BotW tag processing"),
         };
 
         Ok(Control::Animation { name: string })
@@ -66,20 +65,10 @@ impl SubControl for Control4_2 {
             .with_context(|| "could not write field_1")?;
 
         let str_bytes = match header.encoding() {
-            Encoding::Utf16 => {
-                let mut buf = [0; 2];
-                self.string
-                    .encode_utf16()
-                    .flat_map(|x| {
-                        header
-                            .endianness()
-                            .write_u16(&mut buf[..], x)
-                            .expect("failed to write to array");
-                        buf.to_vec()
-                    })
-                    .collect()
-            }
-            Encoding::Utf8 => self.string.as_bytes().to_vec(),
+            Encoding::Utf16 | Encoding::Utf8 => header
+                .encoding()
+                .encode(&self.string, header.endianness())?,
+            Encoding::Utf32 => anyhow::bail!("UTF-32 is not supported by BotW tag processing"),
         };
 
         header

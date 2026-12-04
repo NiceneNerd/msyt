@@ -1,8 +1,7 @@
-use crate::{model::Content, Result};
+use crate::{Result, model::Content};
 use anyhow::Context;
-use byteordered::Endian;
 use msbt::Header;
-use serde_derive::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use std::{
     boxed::Box,
     io::{Cursor, Write},
@@ -16,7 +15,7 @@ pub mod two;
 pub mod two_hundred_one;
 pub mod zero;
 
-pub(crate) fn parse_controls(header: &Header, s: &[u8]) -> Result<Vec<Content>> {
+pub fn parse_controls(header: &Header, s: &[u8]) -> Result<Vec<Content>> {
     let mut parts = Vec::new();
     let mut last_was_marker = false;
     let mut skip = 0;
@@ -83,7 +82,6 @@ pub(crate) fn parse_controls(header: &Header, s: &[u8]) -> Result<Vec<Content>> 
                                         .endianness()
                                         .read_u16(x)
                                         .with_context(|| "could not read bytes")
-                                        .map_err(Into::into)
                                 })
                                 .collect::<Result<_>>()?;
                             String::from_utf16(&bytes)
@@ -94,6 +92,9 @@ pub(crate) fn parse_controls(header: &Header, s: &[u8]) -> Result<Vec<Content>> 
                                 .with_context(|| "could not parse utf-8 string")?,
                         )
                         .to_owned(),
+                        msbt::Encoding::Utf32 => {
+                            anyhow::bail!("UTF-32 is not supported by BotW tag processing")
+                        }
                     };
                     string.retain(|c| c != '\u{0000}');
                     parts.push(Content::Text(string));
@@ -115,7 +116,6 @@ pub(crate) fn parse_controls(header: &Header, s: &[u8]) -> Result<Vec<Content>> 
                             .endianness()
                             .read_u16(x)
                             .with_context(|| "could not read bytes")
-                            .map_err(Into::into)
                     })
                     .collect::<Result<_>>()?;
                 let from = if bytes[bytes.len() - 1] == 0 {
@@ -134,6 +134,9 @@ pub(crate) fn parse_controls(header: &Header, s: &[u8]) -> Result<Vec<Content>> 
                 })?,
             )
             .to_owned(),
+            msbt::Encoding::Utf32 => {
+                anyhow::bail!("UTF-32 is not supported by BotW tag processing")
+            }
         };
         string.retain(|c| c != '\u{0000}');
         if !string.is_empty() {
@@ -301,11 +304,11 @@ impl<'a> MainControl for MainControlRef<'a> {
 }
 
 impl Control {
-    fn as_main_control(&self) -> Result<MainControlRef> {
+    fn as_main_control(&self) -> Result<MainControlRef<'_>> {
         let b: Box<dyn MainControl> = match *self {
             Control::Raw(ref raw) => return Ok(MainControlRef::Borrowed(raw.as_main_control())),
             Control::Bin { ref bytes } => {
-                return Ok(MainControlRef::Borrowed(bytes as &dyn MainControl))
+                return Ok(MainControlRef::Borrowed(bytes as &dyn MainControl));
             }
 
             Control::SetColour { colour } => {
@@ -378,7 +381,7 @@ impl Control {
                     return Err(anyhow::anyhow!(
                         "invalid choice: only 2 to 4 options allowed but got {}",
                         choice_labels.len()
-                    ))
+                    ));
                 }
             },
             Control::SingleChoice { label } => {
@@ -453,7 +456,6 @@ impl Control {
         control
             .write(header, &mut writer)
             .with_context(|| format!("could not write control type {}", control.marker()))
-            .map_err(Into::into)
     }
 }
 

@@ -1,15 +1,13 @@
 use crate::{
-    botw::{Control, Localisation, MainControl, RawControl},
     Result,
+    botw::{Control, Localisation, MainControl, RawControl},
 };
-
-use byteordered::Endian;
 
 use anyhow::Context;
 
 use msbt::Header;
 
-use serde_derive::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use std::io::{Cursor, Write};
 
@@ -80,7 +78,6 @@ impl MainControl for Control201 {
                 control
                     .write(header, &mut writer)
                     .with_context(|| format!("could not write subtype {}", marker))
-                    .map_err(Into::into)
             }
             Control201::OneField(marker, ref control) => {
                 header
@@ -90,7 +87,6 @@ impl MainControl for Control201 {
                 control
                     .write(header, &mut writer)
                     .with_context(|| format!("could not write subtype {}", marker))
-                    .map_err(Into::into)
             }
             Control201::Localisation(kind, ref c) => {
                 header
@@ -101,7 +97,6 @@ impl MainControl for Control201 {
                     })?;
                 c.write(header, &mut writer)
                     .with_context(|| format!("could not write control subtype {}", kind.as_u16()))
-                    .map_err(Into::into)
             }
         }
     }

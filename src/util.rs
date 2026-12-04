@@ -12,8 +12,3 @@ pub fn strip_nul(s: &str) -> &str {
     //     None => s,
     // }
 }
-
-pub fn append_nul(mut s: String) -> String {
-    s.push('\u{0000}');
-    s
-}

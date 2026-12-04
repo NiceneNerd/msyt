@@ -1,12 +1,10 @@
-use crate::{util, Result};
-
-use byteordered::Endian;
+use crate::Result;
 
 use msbt::{Encoding, Header};
 
 use anyhow::Context;
 
-use serde_derive::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use std::io::{Cursor, Read, Write};
 
@@ -38,6 +36,7 @@ impl Control201Localisation {
                         .with_context(|| "could not read str_len")?;
                     buf[0] as usize
                 }
+                Encoding::Utf32 => anyhow::bail!("UTF-32 is not supported by BotW tag processing"),
             };
             total += str_len + 2;
             if str_len == 0 {
@@ -66,6 +65,7 @@ impl Control201Localisation {
                     str_bytes
                 })
                 .with_context(|| "could not parse utf-8 string")?,
+                Encoding::Utf32 => anyhow::bail!("UTF-32 is not supported by BotW tag processing"),
             };
 
             strings.push(string);
@@ -79,19 +79,10 @@ impl Control201Localisation {
 
         for s in &self.strings {
             let str_bytes = match header.encoding() {
-                Encoding::Utf16 => {
-                    let mut buf = [0; 2];
-                    s.encode_utf16()
-                        .flat_map(|x| {
-                            header
-                                .endianness()
-                                .write_u16(&mut buf[..], x)
-                                .expect("failed to write to array");
-                            buf.to_vec()
-                        })
-                        .collect()
+                Encoding::Utf16 | Encoding::Utf8 => {
+                    header.encoding().encode(s, header.endianness())?
                 }
-                Encoding::Utf8 => util::strip_nul(s).as_bytes().to_vec(),
+                Encoding::Utf32 => anyhow::bail!("UTF-32 is not supported by BotW tag processing"),
             };
 
             encoded_strs.push(str_bytes);
@@ -100,6 +91,7 @@ impl Control201Localisation {
         let len_size = match header.encoding() {
             Encoding::Utf16 => encoded_strs.len() * 2,
             Encoding::Utf8 => encoded_strs.len(),
+            Encoding::Utf32 => anyhow::bail!("UTF-32 is not supported by BotW tag processing"),
         };
 
         let len = encoded_strs.iter().map(Vec::len).sum::<usize>() + len_size;
@@ -118,6 +110,7 @@ impl Control201Localisation {
                 Encoding::Utf8 => writer
                     .write_all(&[s.len() as u8])
                     .with_context(|| "could not write str_len")?,
+                Encoding::Utf32 => anyhow::bail!("UTF-32 is not supported by BotW tag processing"),
             }
             writer
                 .write_all(&s)

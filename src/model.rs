@@ -1,18 +1,16 @@
-use crate::{botw::Control, Result};
+use crate::{Result, botw::Control};
 
 use anyhow::Context;
-use byteordered::{Endian, Endianness};
 use indexmap::IndexMap;
-use msbt::{builder::MsbtBuilder, section::Atr1, Encoding, Header, Msbt};
-use serde_derive::{Deserialize, Serialize};
+use msbt::Endianness;
+use msbt::{Encoding, Header, Msbt, builder::MsbtBuilder, section::Atr1};
+use serde::{Deserialize, Serialize};
 
 use std::{
     collections::BTreeMap,
     convert::TryFrom,
-    fs::File,
-    io::{BufReader, BufWriter, Cursor, Read, Seek},
+    io::{BufWriter, Read, Seek},
     path::Path,
-    pin::Pin,
 };
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Clone)]
@@ -56,6 +54,55 @@ pub struct Nli1 {
     pub global_ids: BTreeMap<u32, u32>,
 }
 
+pub(crate) fn attribute_at(msbt: &Msbt, index: usize) -> Result<Option<String>> {
+    let Some(attributes) = msbt.atr1() else {
+        return Ok(None);
+    };
+    // BotW sometimes declares attributes but leaves the container empty.
+    if attributes.raw_data().is_empty() {
+        return Ok(None);
+    }
+    let value = attributes.string(index, msbt.header().encoding(), msbt.header().endianness())?;
+    Ok(Some(crate::util::strip_nul(&value).to_string()))
+}
+
+pub(crate) fn ato1_bytes(msbt: &Msbt) -> Option<Vec<u8>> {
+    msbt.ato1().map(|section| {
+        let mut bytes = Vec::with_capacity(section.offsets().len() * 4);
+        for &offset in section.offsets() {
+            bytes.extend_from_slice(&msbt.header().endianness().u32_to_bytes(offset as u32));
+        }
+        bytes
+    })
+}
+
+pub(crate) fn tsy1_bytes(msbt: &Msbt) -> Option<Vec<u8>> {
+    msbt.tsy1().map(|section| {
+        let mut bytes = Vec::with_capacity(section.style_indices().len() * 4);
+        for &index in section.style_indices() {
+            bytes.extend_from_slice(&msbt.header().endianness().u32_to_bytes(index));
+        }
+        bytes
+    })
+}
+
+fn decode_u32s(bytes: &[u8], endianness: Endianness) -> Result<Vec<u32>> {
+    if bytes.len() & 3 != 0 {
+        anyhow::bail!("MSBT numeric section length is not a multiple of four");
+    }
+    Ok(bytes
+        .chunks(4)
+        .map(|chunk| endianness.u32_from_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect())
+}
+
+fn decode_i32s(bytes: &[u8], endianness: Endianness) -> Result<Vec<i32>> {
+    Ok(decode_u32s(bytes, endianness)?
+        .into_iter()
+        .map(|value| value as i32)
+        .collect())
+}
+
 #[derive(Debug, Deserialize, Serialize, PartialEq, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum Content {
@@ -67,35 +114,23 @@ impl Content {
     pub fn write_all(header: &Header, contents: &[Content]) -> Result<Vec<u8>> {
         let mut buf = Vec::new();
 
+        if header.encoding() == Encoding::Utf32 {
+            anyhow::bail!("UTF-32 is not supported by BotW tag processing");
+        }
         for content in contents {
             match *content {
-                Content::Text(ref s) => match header.encoding() {
-                    Encoding::Utf16 => {
-                        let mut inner_buf = [0; 2];
-                        let mut bytes: Vec<u8> = s
-                            .encode_utf16()
-                            .flat_map(|x| {
-                                header
-                                    .endianness()
-                                    .write_u16(&mut inner_buf[..], x)
-                                    .expect("failed writing to array");
-                                inner_buf.to_vec()
-                            })
-                            .collect();
-                        buf.append(&mut bytes);
-                    }
-                    Encoding::Utf8 => {
-                        buf.append(&mut s.as_bytes().to_vec());
-                    }
-                },
-                Content::Control(ref c) => c.write(header, &mut buf)?,
+                Content::Text(ref text) => {
+                    buf.extend_from_slice(&header.encoding().encode(text, header.endianness())?);
+                }
+                Content::Control(ref control) => control.write(header, &mut buf)?,
             }
         }
 
-        // add \u0000
-        buf.push(0);
-        buf.push(0);
-
+        let new_len = buf
+            .len()
+            .checked_add(header.encoding().code_unit_width())
+            .ok_or_else(|| anyhow::anyhow!("encoded message is too large"))?;
+        buf.resize(new_len, 0);
         Ok(buf)
     }
 }
@@ -122,7 +157,7 @@ impl Msyt {
         Ok(())
     }
 
-    pub fn try_into_msbt(self, endianness: Endianness) -> Result<Pin<Box<Msbt>>> {
+    pub fn try_into_msbt(self, endianness: Endianness) -> Result<Msbt> {
         self.try_into_msbt_with_encoding(Encoding::Utf16, endianness)
     }
 
@@ -130,49 +165,65 @@ impl Msyt {
         self,
         encoding: Encoding,
         endianness: Endianness,
-    ) -> Result<Pin<Box<Msbt>>> {
-        let mut builder = MsbtBuilder::new(endianness, encoding, Some(self.msbt.group_count));
+    ) -> Result<Msbt> {
+        let mut builder = MsbtBuilder::new(endianness, encoding, Some(self.msbt.group_count))?;
         if let Some(unknown_bytes) = self.msbt.ato1 {
-            builder = builder.ato1(msbt::section::Ato1::new_unlinked(unknown_bytes));
+            builder = builder.ato1(msbt::section::Ato1::new(decode_i32s(
+                &unknown_bytes,
+                endianness,
+            )?))?;
         }
-        if let Some(unknown_1) = self.msbt.atr1_unknown {
+        if let Some(attribute_size) = self.msbt.atr1_unknown {
             // ATR1 should have exactly the same amount of entries as TXT2. In the BotW files, sometimes
             // an ATR1 section is specified to have that amount but the section is actually empty. For
             // self's purposes, if the self does not contain the same amount of attributes as it does
             // text entries (i.e. not every label has an `attributes` node), it will be assumed that the
             // ATR1 section should specify that it has the correct amount of entries but actually be
             // empty.
-            let strings: Option<Vec<String>> = self
+            let strings: Option<Vec<&str>> = self
                 .entries
                 .iter()
-                .map(|(_, e)| e.attributes.clone())
-                .map(|s| s.map(crate::util::append_nul))
+                .map(|(_, entry)| entry.attributes.as_deref())
                 .collect();
-            let atr_len = match strings {
-                Some(ref s) => s.len(),
-                None => self.entries.len(),
-            };
-            let strings = strings.unwrap_or_default();
-            builder = builder.atr1(msbt::section::Atr1::new_unlinked(
-                atr_len as u32,
-                unknown_1,
-                strings,
-            ));
+            let has_strings = strings.as_ref().is_some_and(|strings| !strings.is_empty());
+            if has_strings {
+                if attribute_size != 4 {
+                    anyhow::bail!("BotW string attributes must have a size of four");
+                }
+                builder = builder.atr1(msbt::section::Atr1::from_strings(
+                    strings.unwrap(),
+                    encoding,
+                    endianness,
+                )?)?;
+            } else {
+                let count = u32::try_from(self.entries.len())?;
+                builder = builder.atr1(msbt::section::Atr1::from_raw_parts(
+                    count,
+                    attribute_size,
+                    Vec::new(),
+                ))?;
+            }
         }
         if let Some(unknown_bytes) = self.msbt.tsy1 {
-            builder = builder.tsy1(msbt::section::Tsy1::new_unlinked(unknown_bytes));
+            builder = builder.tsy1(msbt::section::Tsy1::new(decode_u32s(
+                &unknown_bytes,
+                endianness,
+            )?))?;
         }
         if let Some(nli1) = self.msbt.nli1 {
-            builder = builder.nli1(msbt::section::Nli1::new_unlinked(
-                nli1.id_count,
-                nli1.global_ids,
-            ));
+            let entries = nli1.global_ids.into_iter().map(|(message_id, txt2_index)| {
+                msbt::section::Nli1Entry {
+                    message_id,
+                    txt2_index,
+                }
+            });
+            builder = builder.nli1(msbt::section::Nli1::new(entries))?;
         }
         for (label, entry) in self.entries.into_iter() {
             let new_val = Content::write_all(builder.header(), &entry.contents)?;
-            builder = builder.add_label(label, new_val);
+            builder = builder.add_label(label, new_val)?;
         }
-        Ok(builder.build())
+        Ok(builder.build()?)
     }
 
     pub fn into_msbt_bytes(self, endianness: Endianness) -> Result<Vec<u8>> {
@@ -196,17 +247,17 @@ impl Msyt {
     }
 
     pub fn from_msbt_bytes<B: AsRef<[u8]>>(bytes: B) -> Result<Self> {
-        Self::from_msbt_reader(Cursor::new(bytes.as_ref()))
+        Self::try_from(Msbt::from_slice(bytes.as_ref())?)
     }
 
     pub fn from_msbt_file<P: AsRef<Path>>(file: P) -> Result<Self> {
-        Self::from_msbt_reader(BufReader::new(File::open(file)?))
+        Self::from_msbt_bytes(std::fs::read(file)?)
     }
 }
 
-impl TryFrom<Pin<Box<Msbt>>> for Msyt {
+impl TryFrom<Msbt> for Msyt {
     type Error = anyhow::Error;
-    fn try_from(msbt: Pin<Box<Msbt>>) -> Result<Msyt> {
+    fn try_from(msbt: Msbt) -> Result<Msyt> {
         let lbl1 = match msbt.lbl1() {
             Some(lbl) => lbl,
             None => anyhow::bail!("invalid msbt: missing lbl1"),
@@ -217,19 +268,14 @@ impl TryFrom<Pin<Box<Msbt>>> for Msyt {
         for label in lbl1.labels() {
             let mut all_content = Vec::new();
 
-            let raw_value = label.value_raw().ok_or_else(|| {
+            let raw_value = msbt.label_value_raw(label).ok_or_else(|| {
                 anyhow::format_err!("invalid msbt: missing string for label {}", label.name(),)
             })?;
             let mut parts = crate::botw::parse_controls(msbt.header(), raw_value)
                 .with_context(|| "could not parse control sequences")?;
             all_content.append(&mut parts);
             let entry = Entry {
-                attributes: msbt.atr1().and_then(|a| {
-                    a.strings()
-                        .get(label.index() as usize)
-                        .map(|s| crate::util::strip_nul(s))
-                        .map(ToString::to_string)
-                }),
+                attributes: attribute_at(&msbt, label.index() as usize)?,
                 contents: all_content,
             };
             entries.insert(label.name().to_string(), entry);
@@ -241,12 +287,16 @@ impl TryFrom<Pin<Box<Msbt>>> for Msyt {
             entries,
             msbt: MsbtInfo {
                 group_count: lbl1.group_count(),
-                atr1_unknown: msbt.atr1().map(Atr1::unknown_1),
-                ato1: msbt.ato1().map(|a| a.unknown_bytes().to_vec()),
-                tsy1: msbt.tsy1().map(|a| a.unknown_bytes().to_vec()),
-                nli1: msbt.nli1().map(|a| crate::model::Nli1 {
-                    id_count: a.id_count(),
-                    global_ids: a.global_ids().clone(),
+                atr1_unknown: msbt.atr1().map(Atr1::attribute_size),
+                ato1: ato1_bytes(&msbt),
+                tsy1: tsy1_bytes(&msbt),
+                nli1: msbt.nli1().map(|section| crate::model::Nli1 {
+                    id_count: section.len() as u32,
+                    global_ids: section
+                        .entries()
+                        .iter()
+                        .map(|entry| (entry.message_id, entry.txt2_index))
+                        .collect(),
                 }),
             },
         })

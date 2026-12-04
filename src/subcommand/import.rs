@@ -5,15 +5,18 @@ use rayon::prelude::*;
 
 use std::{
     fs::File,
-    io::{BufReader, BufWriter},
+    io::BufReader,
     path::{Path, PathBuf},
 };
 
 use crate::{
+    Result,
     model::{Content, Msyt},
     subcommand::find_files,
-    Result,
 };
+
+#[derive(serde::Deserialize)]
+struct LegacyMsyt(#[serde(with = "serde_yaml::with::singleton_map_recursive")] Msyt);
 
 pub fn import(matches: &ArgMatches) -> Result<()> {
     let input_paths: Vec<&str> = matches
@@ -37,10 +40,17 @@ pub fn import(matches: &ArgMatches) -> Result<()> {
         .into_par_iter()
         .map(|path| {
             let msyt_file = File::open(&path)?;
-            let msyt: Msyt = serde_yaml::from_reader(BufReader::new(msyt_file)).or_else(|e| {
-                let msyt_file = File::open(&path)?;
-                let de = serde_yaml::Deserializer::from_reader(BufReader::new(msyt_file));
-                serde_yaml::with::singleton_map_recursive::deserialize(de).context(e)
+            let msyt: Msyt = serde_yaml::from_reader_with(
+                BufReader::new(msyt_file),
+                serde_yaml::ReadOptions::serde_yaml(),
+            )
+            .or_else(|error| {
+                let legacy: LegacyMsyt = serde_yaml::from_reader_with(
+                    BufReader::new(File::open(&path)?),
+                    serde_yaml::ReadOptions::serde_yaml(),
+                )
+                .context(error)?;
+                Ok::<Msyt, anyhow::Error>(legacy.0)
             })?;
 
             let msbt_path = path.with_extension("msbt");
@@ -50,45 +60,32 @@ pub fn import(matches: &ArgMatches) -> Result<()> {
 
             for (key, entry) in msyt.entries {
                 let new_val = Content::write_all(msbt.header(), &entry.contents)?;
-                if let Some(ref mut lbl1) = msbt.lbl1_mut() {
-                    if let Some(label) = lbl1.labels_mut().iter_mut().find(|x| x.name() == key) {
-                        if let Err(()) = label.set_value_raw(new_val) {
-                            anyhow::bail!("could not set raw string at index {}", label.index());
-                        }
-                    }
+                let index = msbt
+                    .lbl1()
+                    .and_then(|labels| labels.labels().iter().find(|label| label.name() == key))
+                    .map(|label| label.index() as usize);
+                if let Some(index) = index {
+                    let Some(text) = msbt.txt2_mut() else {
+                        anyhow::bail!("could not set raw string at index {index}");
+                    };
+                    let Some(value) = text.get_mut(index) else {
+                        anyhow::bail!("could not set raw string at index {index}");
+                    };
+                    *value = new_val;
                 }
             }
 
             let dest_path = match output_path {
                 Some(output) => {
-                    let stripped_path = match input_paths
-                        .iter()
-                        .flat_map(|input| path.strip_prefix(input))
-                        .next()
-                    {
-                        Some(s) => s,
-                        None => {
-                            return Err(anyhow::anyhow!(
-                                "no input path works as a prefix on {}",
-                                path.to_string_lossy()
-                            ))
-                        }
-                    };
+                    let stripped_path =
+                        crate::subcommand::relative_output_path(&input_paths, &path)?;
                     output.join(stripped_path).with_extension(extension)
                 }
                 None => path.with_extension(extension),
             };
-            if let Some(parent) = dest_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-
-            if backup && dest_path.exists() {
-                let backup_path = dest_path.with_extension(format!("{}.bak", extension));
-                std::fs::rename(&dest_path, backup_path)?;
-            }
-
-            let new_msbt = File::create(&dest_path)?;
-            msbt.write_to(BufWriter::new(new_msbt))?;
+            crate::subcommand::write_atomic(&dest_path, extension, backup, |writer| {
+                Ok(msbt.write_to(writer)?)
+            })?;
 
             Ok(())
         })

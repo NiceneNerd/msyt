@@ -1,16 +1,14 @@
 use super::Control0;
 use crate::{
-    botw::{Colour, Control, RawControl, SubControl},
     Result,
+    botw::{Colour, Control, RawControl, SubControl},
 };
 
 use anyhow::Context;
 
-use byteordered::Endian;
-
 use msbt::Header;
 
-use serde_derive::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use std::io::{Cursor, Write};
 

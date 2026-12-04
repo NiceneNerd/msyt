@@ -1,16 +1,14 @@
 use super::Control1;
 use crate::{
-    botw::{Control, RawControl, SubControl},
     Result,
+    botw::{Control, RawControl, SubControl},
 };
-
-use byteordered::Endian;
 
 use anyhow::Context;
 
 use msbt::{Encoding, Header};
 
-use serde_derive::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
@@ -94,6 +92,7 @@ impl SubControl for Control1_9 {
                     str_bytes
                 })
                 .with_context(|| "could not parse utf-8 string")?,
+                Encoding::Utf32 => anyhow::bail!("UTF-32 is not supported by BotW tag processing"),
             };
 
             *cstring = Control1_9String { field_1, string };
@@ -142,6 +141,9 @@ impl SubControl for Control1_9 {
     }
 
     fn write(&self, header: &Header, mut writer: &mut dyn Write) -> Result<()> {
+        if header.encoding() == Encoding::Utf32 {
+            anyhow::bail!("UTF-32 is not supported by BotW tag processing");
+        }
         let payload_length: usize = self.unknown_1.map(|x| x.len()).unwrap_or(0)
             + self
                 .strings
@@ -154,6 +156,7 @@ impl SubControl for Control1_9 {
                                 s.string.encode_utf16().count() * std::mem::size_of::<u16>()
                             }
                             Encoding::Utf8 => s.string.len(),
+                            Encoding::Utf32 => unreachable!("UTF-32 rejected above"),
                         }
                 })
                 .sum::<usize>()
@@ -179,21 +182,10 @@ impl SubControl for Control1_9 {
                 .write_u16(&mut writer, string.field_1)
                 .with_context(|| "could not write cstring field_1")?;
             let str_bytes = match header.encoding() {
-                Encoding::Utf16 => {
-                    let mut buf = [0; 2];
-                    string
-                        .string
-                        .encode_utf16()
-                        .flat_map(|x| {
-                            header
-                                .endianness()
-                                .write_u16(&mut buf[..], x)
-                                .expect("failed to write to array");
-                            buf.to_vec()
-                        })
-                        .collect()
-                }
-                Encoding::Utf8 => string.string.as_bytes().to_vec(),
+                Encoding::Utf16 | Encoding::Utf8 => header
+                    .encoding()
+                    .encode(&string.string, header.endianness())?,
+                Encoding::Utf32 => anyhow::bail!("UTF-32 is not supported by BotW tag processing"),
             };
             header
                 .endianness()

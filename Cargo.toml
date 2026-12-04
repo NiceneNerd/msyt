@@ -1,9 +1,12 @@
 [package]
 name = "msyt"
-version = "1.4.0"
+version = "2.0.0"
 authors = ["Nicene Nerd <macadamiadaze@gmail.com>"]
-description = "Import and export from MSBT files to YAML or JSON files."
-edition = "2021"
+description = "Import and export between MSBT and MSYT files."
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/NiceneNerd/msyt"
+rust-version = "1.85"
 
 [[bin]]
 name = "msyt"
@@ -16,16 +19,18 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow = "1.0"
-base64 = "0.22.1"
-byteordered = "0.4.0"
+base64 = "0.23.1"
 clap = { version = "4.5", features = ["cargo"], optional = true }
 glob = "0.3.1"
 indexmap = { version = "2.2", features = ["serde"] }
-msbt = { git = "https://github.com/NiceneNerd/msbt-rs" }
+msbt = { version = "0.2.0", path = "../msbt-rs" }
 rayon = { version = "1.10", optional = true }
-serde = "1"
-serde_derive = "1"
-serde_yaml = "0.9.17"
+serde = { version = "1", features = ["derive"] }
+serde_yaml = { package = "serde-ryml", version = "0.1.0" }
+
+[dev-dependencies]
+serde_yaml_legacy = { package = "serde_yaml", version = "0.9.34" }
+yaml_serde = "0.10.7"
 
 [features]
 cli = ["clap", "rayon"]

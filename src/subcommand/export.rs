@@ -1,19 +1,19 @@
 use anyhow::Context;
 use clap::ArgMatches;
 use indexmap::IndexMap;
-use msbt::{section::Atr1, Msbt};
+use msbt::{Msbt, section::Atr1};
 use rayon::prelude::*;
 
 use std::{
     fs::File,
-    io::{BufReader, BufWriter, Write},
+    io::{BufReader, Write},
     path::{Path, PathBuf},
 };
 
 use crate::{
-    model::{Entry, MsbtInfo, Msyt},
-    subcommand::find_files,
     Result,
+    model::{Entry, MsbtInfo, Msyt, ato1_bytes, attribute_at, tsy1_bytes},
+    subcommand::find_files,
 };
 
 pub fn export(matches: &ArgMatches) -> Result<()> {
@@ -44,7 +44,7 @@ pub fn export(matches: &ArgMatches) -> Result<()> {
                     return Err(anyhow::anyhow!(
                         "invalid msbt: missing lbl1: {}",
                         path.to_string_lossy()
-                    ))
+                    ));
                 }
             };
 
@@ -53,7 +53,7 @@ pub fn export(matches: &ArgMatches) -> Result<()> {
             for label in lbl1.labels() {
                 let mut all_content = Vec::new();
 
-                let raw_value = label.value_raw().ok_or_else(|| {
+                let raw_value = msbt.label_value_raw(label).ok_or_else(|| {
                     anyhow::format_err!(
                         "invalid msbt at {}: missing string for label {}",
                         path.to_string_lossy(),
@@ -69,12 +69,7 @@ pub fn export(matches: &ArgMatches) -> Result<()> {
                     })?;
                 all_content.append(&mut parts);
                 let entry = Entry {
-                    attributes: msbt.atr1().and_then(|a| {
-                        a.strings()
-                            .get(label.index() as usize)
-                            .map(|s| crate::util::strip_nul(s))
-                            .map(ToString::to_string)
-                    }),
+                    attributes: attribute_at(&msbt, label.index() as usize)?,
                     contents: all_content,
                 };
                 entries.insert(label.name().to_string(), entry);
@@ -86,50 +81,39 @@ pub fn export(matches: &ArgMatches) -> Result<()> {
                 entries,
                 msbt: MsbtInfo {
                     group_count: lbl1.group_count(),
-                    atr1_unknown: msbt.atr1().map(Atr1::unknown_1),
-                    ato1: msbt.ato1().map(|a| a.unknown_bytes().to_vec()),
-                    tsy1: msbt.tsy1().map(|a| a.unknown_bytes().to_vec()),
-                    nli1: msbt.nli1().map(|a| crate::model::Nli1 {
-                        id_count: a.id_count(),
-                        global_ids: a.global_ids().clone(),
+                    atr1_unknown: msbt.atr1().map(Atr1::attribute_size),
+                    ato1: ato1_bytes(&msbt),
+                    tsy1: tsy1_bytes(&msbt),
+                    nli1: msbt.nli1().map(|section| crate::model::Nli1 {
+                        id_count: section.len() as u32,
+                        global_ids: section
+                            .entries()
+                            .iter()
+                            .map(|entry| (entry.message_id, entry.txt2_index))
+                            .collect(),
                     }),
                 },
             };
 
             let dest = match output_path {
                 Some(output) => {
-                    let stripped_path = match input_paths
-                        .iter()
-                        .flat_map(|input| path.strip_prefix(input))
-                        .next()
-                    {
-                        Some(s) => s,
-                        None => {
-                            return Err(anyhow::anyhow!(
-                                "no input path works as a prefix on {}",
-                                path.to_string_lossy()
-                            ))
-                        }
-                    };
+                    let stripped_path =
+                        crate::subcommand::relative_output_path(&input_paths, &path)?;
                     output.join(stripped_path).with_extension("msyt")
                 }
                 None => path.with_extension("msyt"),
             };
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).with_context(|| {
-                    format!(
-                        "could not create parent directories for {}",
-                        parent.to_string_lossy()
-                    )
-                })?;
-            }
-            let mut writer = BufWriter::new(File::create(dest)?);
-            serde_yaml::to_writer(&mut writer, &msyt)
+            crate::subcommand::write_atomic(&dest, "msyt", false, |writer| {
+                serde_yaml::to_writer_with(
+                    &mut *writer,
+                    &msyt,
+                    serde_yaml::WriteOptions::serde_yaml(),
+                )
                 .with_context(|| "could not write yaml to file")?;
-            // add final newline
-            writer
-                .write_all(b"\n")
-                .with_context(|| "could not write final newline to file")?;
+                writer
+                    .write_all(b"\n")
+                    .with_context(|| "could not write final newline to file")
+            })?;
 
             Ok(())
         })

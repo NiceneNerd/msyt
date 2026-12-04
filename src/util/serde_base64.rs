@@ -1,7 +1,7 @@
 use base64::Engine;
 use serde::{
-    de::{self, Visitor},
     Deserializer, Serializer,
+    de::{self, Visitor},
 };
 
 use std::fmt::{self, Formatter};

@@ -1,9 +1,11 @@
 #![allow(clippy::needless_borrows_for_generic_args)]
-pub use byteordered::Endianness;
-mod botw;
-// mod cli;
+pub use msbt::Endianness;
+pub mod botw;
+#[cfg(feature = "cli")]
+pub mod cli;
 pub mod model;
-// mod subcommand;
+#[cfg(feature = "cli")]
+pub mod subcommand;
 mod util;
 
 pub use crate::model::Msyt;
