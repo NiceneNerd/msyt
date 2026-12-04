@@ -21,16 +21,17 @@ path = "src/lib.rs"
 anyhow = "1.0"
 base64 = "0.23.1"
 clap = { version = "4.5", features = ["cargo"], optional = true }
-glob = "0.3.1"
+glob = { version = "0.3.1", optional = true }
 indexmap = { version = "2.2", features = ["serde"] }
 msbt = { version = "0.2.0", git = "https://github.com/NiceneNerd/msbt-rs", tag = "v0.2.0" }
 rayon = { version = "1.10", optional = true }
 serde = { version = "1", features = ["derive"] }
-serde_yaml = { package = "serde-ryml", version = "0.2" }
+serde_yaml = { package = "serde-ryml", version = "0.2", optional = true }
 
 [dev-dependencies]
+serde_yaml = { package = "serde-ryml", version = "0.2" }
 serde_yaml_legacy = { package = "serde_yaml", version = "0.9.34" }
 yaml_serde = "0.10.7"
 
 [features]
-cli = ["clap", "rayon"]
+cli = ["clap", "glob", "rayon", "serde_yaml"]

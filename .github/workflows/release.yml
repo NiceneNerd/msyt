@@ -36,7 +36,7 @@ jobs:
       shell: bash
 
     - name: Build
-      run: cargo build --verbose --release
+      run: cargo build --verbose --release --all-features
 
     - name: Create artifact directory
       run: mkdir artifacts
